@@ -7,6 +7,7 @@
     <meta name="description" content="Luna小手机网页版：浏览器直接打开就能玩，世界书已预装，导入自己的人设剧本，存档只存在自己的浏览器里。" />
     <link rel="icon" href="data:," />
     <link rel="preconnect" href="https://api.fish.audio" crossorigin />
+    <link rel="preconnect" href="https://generativelanguage.googleapis.com" crossorigin />
     <link rel="preconnect" href="https://translate.googleapis.com" crossorigin />
     <title>Luna小手机·网页版</title>
     <style>
@@ -931,6 +932,447 @@
             return { shorts: [], longs: [], error: "暂时拉不到这个频道，稍后再刷新" };
           });
         }
+
+        /* ---------- Gemini 免费 API 真续写 ----------
+           网页版没有服务器模型通道，主线原本只能模板拼段落（重复、脱节的根源）。
+           现在玩家填自己的 Gemini 免费 Key（Google AI Studio 申请，不绑卡走免费额度），
+           浏览器直连 generativelanguage.googleapis.com 真续写每一回合：
+           模板引擎照常先跑，负责数值/选项骨架/社交联动/存档结构，
+           Gemini 只把这一回合的正文换成真写的——承接上一回合结尾、
+           玩家多选按顺序全部推进、对白融进叙事、结尾留钩子并给出新选项。
+           没填 Key / 额度用完 / 接口报错时自动回退模板，这一回合照样能玩，不卡死。
+           Key 只存这台设备的浏览器，不上传、不进存档、不进备份。 */
+        var GEMINI_KEY_LS = "luna-unified-" + MODE + "-gemini-key";
+        var GEMINI_MODEL_LS = "luna-unified-" + MODE + "-gemini-model";
+        var GEMINI_OFF_LS = "luna-unified-" + MODE + "-gemini-off";
+        var GEMINI_FREE_MODELS = ["gemini-helium", "gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.6-flash"];
+        function geminiKey() {
+          try { return (localStorage.getItem(GEMINI_KEY_LS) || "").trim(); } catch (e) { return ""; }
+        }
+        function geminiOff() {
+          try { return localStorage.getItem(GEMINI_OFF_LS) === "1"; } catch (e) { return false; }
+        }
+        function geminiModelPref() {
+          try { return (localStorage.getItem(GEMINI_MODEL_LS) || "").trim(); } catch (e) { return ""; }
+        }
+        var geminiWaiters = [];
+        var geminiPanelReason = "";
+        function askGeminiKey(reason) {
+          geminiPanelReason = reason || "";
+          return new Promise(function (resolve) {
+            geminiWaiters.push(resolve);
+            showGeminiPanel();
+          });
+        }
+        function updateGeminiBtn() {
+          var btn = document.getElementById("luna-gemini-btn");
+          if (!btn) return;
+          btn.textContent = geminiOff() ? "AI续写 · 模板" : (geminiKey() ? "AI续写 · Gemini" : "AI续写 · 未接");
+        }
+        function showGeminiPanel() {
+          var panel = document.getElementById("luna-gemini-panel");
+          if (!panel) {
+            panel = document.createElement("div");
+            panel.id = "luna-gemini-panel";
+            panel.style.cssText = "position:fixed;inset:0;z-index:10001;background:rgba(16,10,28,.55);display:flex;align-items:center;justify-content:center;padding:20px;font-family:system-ui,-apple-system,'PingFang SC','Microsoft YaHei',sans-serif";
+            panel.innerHTML =
+              '<div style="background:#fff;color:#1c1428;border-radius:20px;padding:22px;max-width:380px;width:100%;max-height:88vh;overflow-y:auto;box-shadow:0 18px 50px rgba(0,0,0,.35)">' +
+              '<b style="font-size:17px">接 Gemini 免费 API，主线真续写</b>' +
+              '<p id="luna-gemini-reason" style="font-size:13px;line-height:1.7;color:#b91c1c;margin:8px 0 0;display:none"></p>' +
+              '<p style="font-size:13px;line-height:1.7;color:#5b5266;margin:10px 0">填你自己的 Gemini Key，每一回合就由 AI 真写：承接上一回合、多选全部推进、不再复制粘贴。Key 在 Google AI Studio 免费申请，<b>不用绑卡</b>，走免费额度；用未绑卡、未启用计费的免费 Key 时，额度用完只会提示并自动切回模板，不会扣钱——不要粘贴已启用计费项目的 Key。Key 只存在这台设备的浏览器里，不上传、不进存档。</p>' +
+              '<ol style="font-size:13px;line-height:1.8;color:#5b5266;margin:0 0 12px;padding-left:20px">' +
+              '<li>点下面按钮打开 AI Studio，登录你的 Google 账号</li>' +
+              '<li>点「Create API key」创建，复制那串 Key（新 Key 约 1 分钟生效）</li>' +
+              '<li>回来粘贴到这里保存，下一回合就是真续写</li></ol>' +
+              '<a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" style="display:block;text-align:center;padding:12px;border-radius:12px;background:#f1edf7;color:#6d28d9;font-size:15px;font-weight:600;text-decoration:none;margin-bottom:12px">去申请免费 Key（AI Studio）</a>' +
+              '<input id="luna-gemini-input" type="password" placeholder="粘贴 Gemini API Key" autocomplete="off" style="width:100%;box-sizing:border-box;padding:12px;border:1px solid #ddd6e8;border-radius:12px;font-size:14px" />' +
+              '<label style="display:block;font-size:13px;color:#5b5266;margin:12px 0 6px">模型（免费额度）</label>' +
+              '<select id="luna-gemini-model" style="width:100%;box-sizing:border-box;padding:12px;border:1px solid #ddd6e8;border-radius:12px;font-size:14px;background:#fff">' +
+              '<option value="">自动（推荐，免费模型轮换）</option>' +
+              '<option value="gemini-helium">Gemini Helium（免费）</option>' +
+              '<option value="gemini-3.8-flash">Gemini 3.8 Flash（免费）</option>' +
+              '<option value="gemini-4-hydrogen">Gemini 4 Hydrogen（免费）</option>' +
+              '<option value="gemini-3.6-flash">Gemini 3.6 Flash（免费）</option>' +
+              '</select>' +
+              '<div style="display:flex;gap:10px;margin-top:16px">' +
+              '<button id="luna-gemini-save" style="flex:1;padding:12px;border:0;border-radius:12px;background:#db2777;color:#fff;font-size:15px;font-weight:600">保存并真续写</button>' +
+              '<button id="luna-gemini-cancel" style="padding:12px 16px;border:0;border-radius:12px;background:#f1edf7;color:#5b5266;font-size:15px">先用模板</button>' +
+              '</div>' +
+              '<div style="display:flex;gap:10px;margin-top:10px">' +
+              '<button id="luna-gemini-toggle" style="flex:1;padding:10px;border:0;border-radius:12px;background:#fff;color:#5b5266;font-size:13px;border:1px solid #eee7f5"></button>' +
+              '<button id="luna-gemini-clear" style="flex:1;padding:10px;border:0;border-radius:12px;background:#fff;color:#b91c1c;font-size:13px;border:1px solid #f5e7e7">清除本机 Key</button>' +
+              '</div></div>';
+            document.body.appendChild(panel);
+            var input = panel.querySelector("#luna-gemini-input");
+            var modelSel = panel.querySelector("#luna-gemini-model");
+            function done(val) {
+              panel.style.display = "none";
+              updateGeminiBtn();
+              var waiters = geminiWaiters; geminiWaiters = [];
+              waiters.forEach(function (w) { w(val); });
+            }
+            panel.querySelector("#luna-gemini-save").onclick = function () {
+              var v = input.value.trim();
+              if (!v) { input.focus(); return; }
+              try {
+                localStorage.setItem(GEMINI_KEY_LS, v);
+                localStorage.setItem(GEMINI_MODEL_LS, modelSel.value || "");
+                localStorage.removeItem(GEMINI_OFF_LS);
+              } catch (e) { /* noop */ }
+              notice("Gemini Key 已存在本机，正在真续写…");
+              done(v);
+            };
+            panel.querySelector("#luna-gemini-cancel").onclick = function () { done(null); };
+            panel.querySelector("#luna-gemini-toggle").onclick = function () {
+              try {
+                if (geminiOff()) localStorage.removeItem(GEMINI_OFF_LS);
+                else localStorage.setItem(GEMINI_OFF_LS, "1");
+              } catch (e) { /* noop */ }
+              notice(geminiOff() ? "已切回模板生成，随时点「AI续写」再打开" : "Gemini 真续写已打开");
+              done(null);
+            };
+            panel.querySelector("#luna-gemini-clear").onclick = function () {
+              try { localStorage.removeItem(GEMINI_KEY_LS); } catch (e) { /* noop */ }
+              input.value = "";
+              notice("本机 Gemini Key 已清除");
+              done(null);
+            };
+          }
+          var input2 = panel.querySelector("#luna-gemini-input");
+          var modelSel2 = panel.querySelector("#luna-gemini-model");
+          var reasonEl = panel.querySelector("#luna-gemini-reason");
+          try { input2.value = geminiKey(); } catch (e) { /* noop */ }
+          modelSel2.value = geminiModelPref();
+          if (geminiPanelReason) { reasonEl.textContent = geminiPanelReason; reasonEl.style.display = "block"; }
+          else reasonEl.style.display = "none";
+          panel.querySelector("#luna-gemini-toggle").textContent = geminiOff() ? "打开 Gemini 真续写" : "关掉真续写，用模板";
+          panel.style.display = "flex";
+          setTimeout(function () { if (!input2.value) input2.focus(); }, 80);
+        }
+        /* 主线页小入口：随时填/换 Key、开关真续写。只在主线页出现，
+           浮在正文区下沿、选项面板上方，不挡选项、输入框和桌面图标。 */
+        (function mountGeminiBtn() {
+          var btn = document.createElement("button");
+          btn.id = "luna-gemini-btn";
+          btn.type = "button";
+          btn.setAttribute("aria-label", "AI续写设置：接 Gemini 免费 API");
+          btn.style.cssText = "position:fixed;left:50%;transform:translateX(calc(min(50vw,215px) - 100% - 14px));" +
+            "bottom:calc(max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)) + 458px);z-index:9000;display:none;" +
+            "padding:7px 12px;border:0;border-radius:999px;background:rgba(20,16,32,.78);color:#fff;" +
+            "font-size:12px;font-weight:600;font-family:system-ui,-apple-system,'PingFang SC','Microsoft YaHei',sans-serif;" +
+            "box-shadow:0 6px 18px rgba(0,0,0,.3);backdrop-filter:blur(6px);cursor:pointer";
+          btn.onclick = function () { geminiPanelReason = ""; showGeminiPanel(); };
+          document.body.appendChild(btn);
+          updateGeminiBtn();
+          setInterval(function () {
+            var inStory = !!document.querySelector('[aria-label="重新生成这一轮"]');
+            btn.style.display = inStory ? "block" : "none";
+          }, 700);
+        })();
+
+        function geminiClip(text, cap, tail) {
+          var s = String(text || "").replace(/\s+\n/g, "\n").trim();
+          if (s.length <= cap) return s;
+          return tail ? "……" + s.slice(s.length - cap) : s.slice(0, cap) + "……";
+        }
+        function geminiRoundText(round, cap) {
+          if (!round || !round.blocks) return "";
+          var lines = round.blocks.filter(function (b) { return b.t === "narr" || b.t === "dlg" || b.t === "choice"; })
+            .map(function (b) { return b.text || ""; }).filter(Boolean);
+          return geminiClip(lines.join("\n"), cap, true);
+        }
+        function geminiLoreText(state, probe) {
+          var books = (state.lorebooks || []).filter(function (b) { return b && b.enabled !== false; });
+          var constant = [], keyword = [];
+          books.forEach(function (book) {
+            (book.entries || []).forEach(function (e) {
+              if (!e || e.enabled === false || !String(e.content || "").trim()) return;
+              if (e.mode === "keyword") {
+                var keys = String(e.keys || "").split(/[,，、\s]+/).filter(Boolean);
+                if (keys.some(function (k) { return probe.indexOf(k) >= 0; })) keyword.push(e);
+              } else constant.push(e);
+            });
+          });
+          var out = [], total = 0;
+          constant.concat(keyword).forEach(function (e) {
+            if (total > 9000) return;
+            var chunk = "【" + (e.title || "世界书") + "】\n" + geminiClip(e.content, 1500);
+            out.push(chunk); total += chunk.length;
+          });
+          return out.join("\n\n");
+        }
+        function buildGeminiPrompt(state, opts, freeText, resultState) {
+          var session = state.session || {};
+          var script = (state.scripts || []).find(function (s) { return s.id === session.scriptId; }) || (state.scripts || [])[0] || {};
+          var chars = state.characters || [];
+          var present = (session.present || []).map(function (id) {
+            return chars.find(function (c) { return c.id === id; });
+          }).filter(Boolean);
+          if (!present.length) present = chars.slice(0, 3);
+          var player = state.player || {};
+          var words = (state.settings || {}).words;
+          var target = words === "short" ? 3600 : words === "long" ? 4400 : words === "xlong" ? 5200 : 3850;
+          var actions = (opts || []).map(function (o, i) {
+            return (i + 1) + ". " + o.title + (o.desc ? "（" + o.desc + "）" : "");
+          });
+          if (String(freeText || "").trim()) actions.push((actions.length + 1) + ". " + String(freeText).trim() + "（玩家自由输入）");
+          if (!actions.length) actions.push("1. 静静待一会儿");
+          var history = session.history || [];
+          var prev = history[history.length - 1];
+          var prev2 = history[history.length - 2];
+          var probe = geminiRoundText(prev, 2000) + " " + actions.join(" ") + " " + (session.location || "");
+          var charLines = present.map(function (c) {
+            var bits = [c.name + (c.isLead ? "（男主）" : c.isHeroine ? "（女主）" : c.isNpc ? "（NPC）" : "")];
+            if (c.age) bits.push(c.age + "岁");
+            if (c.job) bits.push(c.job);
+            if (c.relation) bits.push("与玩家关系：" + c.relation);
+            if (typeof c.favor === "number") bits.push("好感" + c.favor);
+            var head = bits.join("，");
+            var body = [c.personality, c.speech ? "说话方式：" + c.speech : "", c.appearance, c.bio, c.likes ? "喜欢：" + c.likes : "", c.taboos ? "忌讳：" + c.taboos : "", c.personaText]
+              .filter(Boolean).join("\n");
+            return head + (body ? "\n" + geminiClip(body, 1200) : "");
+          });
+          var others = chars.filter(function (c) { return present.indexOf(c) < 0; })
+            .map(function (c) { return c.name + (c.relation ? "（" + c.relation + "）" : ""); }).join("、");
+          var stats = Object.keys(session.stats || {}).map(function (k) { return k + " " + session.stats[k]; }).join("、");
+          var dm = [].concat(session.dmLong || [], session.dmOnce || []).map(function (d) { return d.text; }).filter(Boolean);
+          var nowPlaying = state.music && state.music.nowPlaying;
+          var system =
+            "你是互动小说的续写引擎，正在续写一部玩家正在玩的模拟器故事。你只写这一回合的正文，不解释、不寒暄、不提自己是AI。\n" +
+            "硬规则：\n" +
+            "1. 第二人称「你」指玩家本人；男主、女主、NPC 一律用真实姓名，绝不写「男主」「女主」这种称呼。\n" +
+            "2. 直接承接上一回合结尾的未决钩子开写，新回合另起一段；禁止复述、改写或复制上一回合的句子，禁止套路化重复场景描写，每回合必须有新信息、新事件或关系的新变化。\n" +
+            "3. 玩家本回合选的行动按顺序全部推进，每一个都要写出具体后果，不能只挑一个写、不能一笔带过。\n" +
+            "4. 对白融进叙事：先有动作/神态/环境铺垫，再让人物开口；每句对白必须回应当前动作或上一句话，符合人物性格与说话方式，不许突兀地自说自话。\n" +
+            "5. 不替玩家做未选择的决定、不替玩家说没选的台词；写到需要玩家选择、答应或表态处停住，结尾留一个未决钩子。\n" +
+            "6. 遵守剧本指令与世界书的设定、文风和规则；NPC 名字按剧本既有名字，不要每回合换一批人。\n" +
+            "7. 正文不少于 " + target + " 字（不含选项），写足细节再收尾，不要写到一半戛然而止。\n" +
+            "输出格式（严格遵守，每段以标记开头，段与段之间空一行，不要用 Markdown）：\n" +
+            "【旁白】叙事段落\n" +
+            "【对白：人物姓名】台词本身（不带引号外壳）\n" +
+            "【内心：人物姓名】这句对白背后的内心OS（一两句，紧跟在该人物对白之后，每回合用两三次即可）\n" +
+            "正文写完后另起一段写【选项】，然后每行一个下一回合选项，共 4 个，格式：选项标题｜一句话说明。选项必须从本回合结尾钩子长出来、彼此方向不同、带人物姓名，不要泛泛的「继续聊天」。";
+          var userParts = [];
+          userParts.push("【剧本】《" + (script.name || "主线") + "》" + (script.tagline ? "\n" + script.tagline : ""));
+          var worldText = script.instructionText || script.scriptText || script.world || "";
+          if (worldText) userParts.push("【剧本指令/世界观】\n" + geminiClip(worldText, 7000));
+          if (script.opening) userParts.push("【开场设定】\n" + geminiClip(script.opening, 800));
+          userParts.push("【玩家】" + (player.name || "你") + (player.age ? "，" + player.age + "岁" : "") + (player.job ? "，" + player.job : "") + (player.bio ? "\n" + geminiClip(player.bio, 500) : ""));
+          userParts.push("【在场人物】\n" + charLines.join("\n\n"));
+          if (others) userParts.push("【其他人物】" + others);
+          var lore = geminiLoreText(state, probe);
+          if (lore) userParts.push("【世界书（生效条目）】\n" + lore);
+          if (session.summary) userParts.push("【此前剧情总结】\n" + geminiClip(session.summary, 1200));
+          if (prev2) userParts.push("【上上回合（第" + prev2.round + "回合，节选）】\n" + geminiRoundText(prev2, 2500));
+          if (prev) userParts.push("【上一回合（第" + prev.round + "回合 · " + (prev.location || "") + "）】\n" + geminiRoundText(prev, 6000));
+          userParts.push("【当前状态】第" + ((resultState.session || {}).round || (session.round || 1) + 1) + "回合，地点：" +
+            ((resultState.session || {}).location || session.location || "") + (stats ? "；数值：" + stats : ""));
+          if (dm.length) userParts.push("【玩家导演指令（必须落实）】\n" + dm.join("\n"));
+          if (nowPlaying && nowPlaying.name) userParts.push("【正在播放】" + (nowPlaying.artist || "") + "《" + nowPlaying.name + "》，可自然融进场景一次，不要硬提。");
+          userParts.push("【玩家本回合行动（按顺序全部推进）】\n" + actions.join("\n"));
+          userParts.push("现在写这一回合正文，不少于 " + target + " 字，最后给出 4 个新选项。");
+          return { system: system, user: userParts.join("\n\n"), target: target };
+        }
+        /* 暂停生成：Gemini 长文要写几十秒，玩家点「暂停生成」必须真的停。
+           在途请求登记在这里，暂停时全部中止，界面保留原回合，点继续再重新生成。 */
+        var geminiControllers = [];
+        var geminiInFlight = 0;
+        window.__lunaGeminiCancelled = false;
+        document.addEventListener("click", function (ev) {
+          if (!geminiInFlight) return;
+          var t = ev.target;
+          var btn = t && t.closest ? t.closest('[aria-label="暂停生成"]') : null;
+          if (!btn) return;
+          window.__lunaGeminiCancelled = true;
+          geminiControllers.slice().forEach(function (c) { try { c.abort(); } catch (e) { /* noop */ } });
+          notice("已暂停 Gemini 生成，点「继续生成」接着来");
+        }, true);
+        function geminiFetch(model, key, system, user, withSafety) {
+          var body = {
+            systemInstruction: { parts: [{ text: system }] },
+            contents: [{ role: "user", parts: [{ text: user }] }],
+            generationConfig: { maxOutputTokens: 16384 }
+          };
+          if (withSafety) {
+            body.safetySettings = ["HARM_CATEGORY_HARASSMENT", "HARM_CATEGORY_HATE_SPEECH", "HARM_CATEGORY_SEXUALLY_EXPLICIT", "HARM_CATEGORY_DANGEROUS_CONTENT"]
+              .map(function (c) { return { category: c, threshold: "BLOCK_NONE" }; });
+          }
+          var ctl = ("AbortController" in window) ? new AbortController() : null;
+          var timer = ctl ? setTimeout(function () { ctl.abort(); }, 120000) : null;
+          if (ctl) geminiControllers.push(ctl);
+          geminiInFlight++;
+          function settle() {
+            if (timer) clearTimeout(timer);
+            geminiInFlight = Math.max(0, geminiInFlight - 1);
+            var idx = geminiControllers.indexOf(ctl);
+            if (idx >= 0) geminiControllers.splice(idx, 1);
+          }
+          return nativeFetch("https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(model) + ":generateContent", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+            body: JSON.stringify(body),
+            signal: ctl ? ctl.signal : undefined
+          }).then(function (res) {
+            settle();
+            return res.json().catch(function () { return null; }).then(function (data) {
+              if (!res.ok) {
+                var msg = (data && data.error && data.error.message) || ("HTTP " + res.status);
+                var err = new Error(msg); err.status = res.status; throw err;
+              }
+              var cand = data && data.candidates && data.candidates[0];
+              var text = cand && cand.content && (cand.content.parts || [])
+                .map(function (p) { return p.text || ""; }).join("");
+              if (!text || !text.trim()) {
+                var blocked = (data && data.promptFeedback && data.promptFeedback.blockReason) ||
+                  (cand && cand.finishReason && cand.finishReason !== "STOP" ? cand.finishReason : "");
+                var err2 = new Error(blocked ? "内容被 Gemini 拦截（" + blocked + "）" : "Gemini 返回了空内容");
+                err2.status = blocked ? 422 : 502; throw err2;
+              }
+              return text;
+            });
+          }).catch(function (e) {
+            settle();
+            if (window.__lunaGeminiCancelled) {
+              var err = new Error("已暂停"); err.status = 499; throw err;
+            }
+            throw e;
+          });
+        }
+        function callGemini(key, system, user) {
+          var pref = geminiModelPref();
+          var models = pref ? [pref].concat(GEMINI_FREE_MODELS.filter(function (m) { return m !== pref; })) : GEMINI_FREE_MODELS.slice();
+          var lastErr = null;
+          function attempt(i) {
+            if (i >= models.length) return Promise.reject(lastErr || new Error("Gemini 调用失败"));
+            return geminiFetch(models[i], key, system, user, true).catch(function (e) {
+              lastErr = e;
+              /* 安全设置被拒就去掉重试同一模型；Key 本身无效立刻停，不浪费额度轮换 */
+              if (e.status === 400 && /safety|threshold|BLOCK/i.test(e.message || "")) {
+                return geminiFetch(models[i], key, system, user, false);
+              }
+              if (e.status === 401 || e.status === 403 || e.status === 499) throw e;
+              return attempt(i + 1);
+            });
+          }
+          return attempt(0);
+        }
+        function parseGeminiRound(text, chars) {
+          var byName = {};
+          (chars || []).forEach(function (c) { if (c && c.name) byName[c.name] = c; });
+          var optSplit = String(text || "").split(/【选项】/);
+          var bodyText = optSplit[0];
+          var options = [];
+          if (optSplit[1]) {
+            optSplit[1].split(/\n+/).forEach(function (line) {
+              var clean = line.replace(/^[\s\-*\d.、)）]+/, "").replace(/\*\*/g, "").trim();
+              if (!clean || options.length >= 4) return;
+              var parts = clean.split(/[｜|]/);
+              var title = (parts[0] || "").trim();
+              if (title.length < 2 || title.length > 60) return;
+              options.push({ kind: "free", title: title, desc: (parts[1] || "").trim().slice(0, 80), mins: 30, free: true, key: "ABCD"[options.length], id: "gem-" + Date.now() + "-" + options.length });
+            });
+          }
+          var blocks = [], charsCount = 0, lastDlg = null;
+          bodyText.split(/\n\s*\n|\n(?=【(?:旁白|对白|内心)[:：】])/)
+            .map(function (p) { return p.replace(/\*\*/g, "").trim(); }).filter(Boolean)
+            .forEach(function (para) {
+              var m = para.match(/^【(旁白|对白|内心)(?:[:：]([^】]+))?】\s*([\s\S]*)$/);
+              if (m) {
+                var kind = m[1], whoName = (m[2] || "").trim(), content = m[3].trim();
+                if (!content) return;
+                if (kind === "内心") {
+                  if (lastDlg && (!whoName || byName[whoName] && lastDlg.who === byName[whoName].id)) lastDlg.os = content.slice(0, 300);
+                  return;
+                }
+                if (kind === "对白") {
+                  var ch = byName[whoName] || (chars || [])[0];
+                  var dlgText = content.replace(/^[「“"]|[」”"]$/g, "").trim();
+                  if (!dlgText) return;
+                  lastDlg = { t: "dlg", who: ch ? ch.id : undefined, text: dlgText };
+                  blocks.push(lastDlg); charsCount += dlgText.length;
+                  return;
+                }
+                para = content;
+              } else {
+                var dm = para.match(/^([^：:「\n]{2,12})[:：]\s*[「“]([\s\S]+)[」”]$/);
+                if (dm && byName[dm[1].trim()]) {
+                  lastDlg = { t: "dlg", who: byName[dm[1].trim()].id, text: dm[2].trim() };
+                  blocks.push(lastDlg); charsCount += lastDlg.text.length;
+                  return;
+                }
+              }
+              para.split(/\n+/).map(function (l) { return l.trim(); }).filter(Boolean).forEach(function (line) {
+                blocks.push({ t: "narr", text: line }); charsCount += line.length;
+              });
+            });
+          return { blocks: blocks, options: options, chars: charsCount };
+        }
+        function geminiRewriteOnce(state, opts, freeText, result) {
+          var key = geminiKey();
+          var prompt = buildGeminiPrompt(state, opts, freeText, result.state);
+          notice("Gemini 正在真续写这一回合，写长文要等一会儿…");
+          return callGemini(key, prompt.system, prompt.user).then(function (text) {
+            var parsed = parseGeminiRound(text, state.characters || []);
+            if (parsed.chars < 800) {
+              var err = new Error("Gemini 这回合写得太短"); err.status = 502; throw err;
+            }
+            if (parsed.chars >= prompt.target - 400) return parsed;
+            /* 字数不够就让它接着写一段补足，不重复前文 */
+            var contUser = prompt.user + "\n\n【你刚写的前半段】\n" + geminiClip(text, 6000, true) +
+              "\n\n前半段只有约 " + parsed.chars + " 字，不够。紧接着前半段的结尾继续写，不要重复已经写过的内容，把这一回合补足到 " + prompt.target +
+              " 字以上，写完给出【选项】4 个。格式和之前完全一致。";
+            return callGemini(key, prompt.system, contUser).then(function (text2) {
+              var more = parseGeminiRound(text2, state.characters || []);
+              return {
+                blocks: parsed.blocks.concat(more.blocks),
+                options: more.options.length >= 3 ? more.options : parsed.options,
+                chars: parsed.chars + more.chars
+              };
+            }).catch(function () { return parsed; });
+          });
+        }
+        window.__lunaGeminiRewrite = function (state, opts, freeText, result) {
+          if (geminiOff()) return Promise.resolve(result);
+          var ensureKey = geminiKey() ? Promise.resolve(geminiKey()) : askGeminiKey("");
+          return ensureKey.then(function (key) {
+            if (!key) { notice("这回合先用模板生成，点主线页的「AI续写」随时接 Gemini"); return result; }
+            return geminiRewriteOnce(state, opts, freeText, result).then(function (parsed) {
+              var history = result.state.session.history || [];
+              var last = history[history.length - 1];
+              if (!last) return result;
+              var choiceBlocks = (last.blocks || []).filter(function (b) { return b.t === "choice"; });
+              var sysTail = (last.blocks || []).filter(function (b) {
+                return b.t === "sys" && /总结/.test(b.text || "");
+              });
+              var dmSys = (last.blocks || []).filter(function (b) {
+                return b.t === "sys" && /DM/.test(b.text || "");
+              });
+              last.blocks = choiceBlocks.concat(parsed.blocks, dmSys, [
+                { t: "sys", text: "本回合正文 " + parsed.chars + " 字 · Gemini 真续写" }
+              ], sysTail);
+              if (parsed.options.length >= 3) result.state.session.options = parsed.options;
+              if (!window.__lunaGeminiCancelled) notice("Gemini 真续写完成，本回合 " + parsed.chars + " 字");
+              return result;
+            }).catch(function (e) {
+              if (e && e.status === 499) return result;
+              if (e && (e.status === 401 || e.status === 403)) {
+                return askGeminiKey("刚才的 Key 被 Gemini 拒绝了（" + e.status + "）。新申请的 Key 约 1 分钟才生效；确认复制完整，或重新申请一个再粘贴。这一回合也可以先用模板。")
+                  .then(function (key2) {
+                    if (!key2) return result;
+                    return window.__lunaGeminiRewrite(state, opts, freeText, result);
+                  });
+              }
+              if (e && e.status === 429) {
+                notice("Gemini 免费额度暂时用完了（或请求太频繁），这回合先用模板；额度每天太平洋时间午夜重置；未绑卡的免费 Key 不会扣钱。");
+              } else if (e && e.status === 422) {
+                notice(e.message + "，这回合先用模板生成。");
+              } else {
+                notice("Gemini 这回合没接上（" + String((e && e.message) || e).slice(0, 80) + "），先用模板生成，不影响存档。");
+              }
+              return result;
+            });
+          }).catch(function () { return result; });
+        };
 
         /* ---------- 动作分发：拦下界面发往 ./actions 的请求，本地完成 ---------- */
         var ACTIONS = {
@@ -2427,7 +2869,7 @@ return c("div",{className:"absolute inset-0 z-[90] flex flex-col text-white p-6"
   ]})
 ]});
 }
-function gJ(){let e=Aa(tl),t=e.s,a=t.session,l=t.scripts.find((T)=>T.id===a.scriptId),[p,i]=R([]),[s,r]=R(""),[o,P]=R(!1),[b,v]=R(!1),[f,h]=R(!1),[u,A]=R(""),[B,m]=R(0),[x,d]=R(null),[g,q]=R(!1),[w,D]=R(""),[L,N]=R(null),[C,y]=R(!1),[lunaScope,lunaSetScope]=R("once"),[lunaPaused,lunaSetPaused]=R(!1),k=he(null),J=he(null),lunaGen=he(null),H=a.history,X=x===null?H:H.filter((T)=>T.round<=x),E=Ap(()=>{if(!u.trim())return[];let T=[];for(let F of H)for(let j of F.blocks)if(j.text?.includes(u))T.push({round:F.round,text:j.text});return T},[H,u]);fe(()=>{let T=k.current;if(T&&x===null){let turns=T.querySelectorAll("[data-luna-turn]"),last=turns[turns.length-1];if(last&&H.length>1)T.scrollTop+=last.getBoundingClientRect().top-T.getBoundingClientRect().top-10;else T.scrollTop=T.scrollHeight}},[H.length,x]);let Y=(T)=>{i(p.includes(T)?p.filter((F)=>F!==T):[...p,T])},z=(T,F)=>{y(!0),lunaSetPaused(!1),lunaGen.current={kind:"advance",opts:T,freeText:F,timer:setTimeout(()=>{lunaGen.current=null;let j=hP(t,T,F);if(J.current={opts:T,freeText:F},e.replaceState(j.state),i([]),r(""),d(null),y(!1),j.notices.length)e.showPopup(j.notices[0]);let oe=j.state.session.history[j.state.session.history.length-1];if(j.state.settings.voice.enabled&&j.state.settings.voice.autoRead&&oe){let Ee=oe.blocks.filter((gt)=>gt.t==="dlg");(async()=>{for(let gt of Ee)await Ye(gt.ko??Sa(gt.text)??gt.text,gt.who)})()}},1400)}},Z=()=>{let T=p.map((F)=>a.options.find((j)=>j.id===F)).filter(Boolean);if(!T.length&&!s.trim())return;z(T,s)},Q=(a.undoStack??[]).length||(a.snapshot?1:0),S=(T,F)=>{if(T.session.round=F.round,T.session.time=F.time,T.session.location=F.location,T.session.stats=F.stats,T.session.present=F.present,T.session.history=T.session.history.slice(0,F.historyLen),T.session.options=F.options,F.summary!==void 0)T.session.summary=F.summary;if(F.summariesLen!==void 0)T.session.summaries=(T.session.summaries??[]).slice(0,F.summariesLen);if(T.characters.forEach((j,oe)=>{j.favor=F.favors[oe]??j.favor}),F.walletBalance!==void 0){T.social.wallet.balance=F.walletBalance;let j=T.social.wallet.records.length-(F.walletRecordsLen??T.social.wallet.records.length);if(j>0)T.social.wallet.records=T.social.wallet.records.slice(j)}if(F.albumLen!==void 0&&T.album.length>F.albumLen)T.album=T.album.slice(T.album.length-F.albumLen);if(F.dmOnce!==void 0)T.session.dmOnce=JSON.parse(JSON.stringify(F.dmOnce));if(F.dmLong!==void 0)T.session.dmLong=JSON.parse(JSON.stringify(F.dmLong));if(F.calendarLen!==void 0)T.calendarEvents=T.calendarEvents.slice(0,F.calendarLen);if(F.notificationsLen!==void 0&&T.notifications.length>F.notificationsLen)T.notifications=T.notifications.slice(T.notifications.length-F.notificationsLen);if(F.igPostsLen!==void 0&&T.social.igPosts.length>F.igPostsLen)T.social.igPosts=T.social.igPosts.slice(T.social.igPosts.length-F.igPostsLen);if(F.xPostsLen!==void 0&&T.social.xPosts.length>F.xPostsLen)T.social.xPosts=T.social.xPosts.slice(T.social.xPosts.length-F.xPostsLen);for(let j of F.kakao??[]){let oe=T.social.kakaoChats.find((Ee)=>Ee.id===j.id);if(oe)oe.msgs=oe.msgs.slice(0,j.msgsLen),oe.unread=j.unread}},M=()=>{if(lunaGen.current?.timer)clearTimeout(lunaGen.current.timer);lunaGen.current=null,lunaSetPaused(!1);let T=a.undoStack??[],F=T[T.length-1]??(a.snapshot?JSON.parse(a.snapshot):null);if(!F){e.toast("没有可撤销的回合");return}e.update((j)=>{S(j,F),j.session.undoStack=(j.session.undoStack??[]).slice(0,-1);let oe=j.session.undoStack;j.session.snapshot=oe.length?JSON.stringify(oe[oe.length-1]):null}),i([]),r(""),d(null),v(!1),e.toast(`已返回第 ${F.round} 回合，可以重新选`)},U=()=>{if(C){e.toast("正在生成，先暂停再重新生成");return}let lunaOpts=J.current?.opts,lunaFree=J.current?.freeText??"";if(!lunaOpts||!lunaOpts.length){let lunaLast=H[H.length-1];lunaOpts=(lunaLast?.blocks??[]).filter((F)=>F.t==="choice").map((F)=>({kind:"free",title:F.text.replace(/^\d+\.\s*/,""),desc:"",mins:30,free:!0}))}let T=a.undoStack??[],F=T[T.length-1]??(a.snapshot?JSON.parse(a.snapshot):null);if(!F||!lunaOpts.length){e.toast("先推进一回合，才能重新生成");return}v(!1),y(!0),lunaSetPaused(!1),lunaGen.current={kind:"regen",opts:lunaOpts,freeText:lunaFree,timer:setTimeout(()=>{lunaGen.current=null;let j=JSON.parse(JSON.stringify(t));S(j,F),j.session.undoStack=(j.session.undoStack??[]).slice(0,-1);let oe=hP(j,lunaOpts,lunaFree);J.current={opts:lunaOpts,freeText:lunaFree},e.replaceState(oe.state),y(!1),e.toast("这一回合已重新生成")},1200)}},lunaPause=()=>{let lunaG=lunaGen.current;if(!lunaG||!lunaG.timer)return;clearTimeout(lunaG.timer),lunaGen.current={...lunaG,timer:null},y(!1),lunaSetPaused(!0),e.toast("已暂停生成，点继续生成接着来")},lunaResume=()=>{let lunaG=lunaGen.current;if(!lunaG)return;lunaSetPaused(!1);if(lunaG.kind==="regen"){lunaGen.current=null,U()}else z(lunaG.opts,lunaG.freeText)},de=(T)=>{let F=[];for(let oe of H){F.push(`【第 ${oe.round} 回合 · ${O0(oe.time)} ${ba(oe.time)} · ${oe.location}】`);for(let Ee of oe.blocks)if(Ee.t==="dlg")F.push(`${e.charById(Ee.who)?.name??""}：「${Ee.text}」`);else F.push(Ee.text);F.push("")}let j=F.join(`
+function gJ(){let e=Aa(tl),t=e.s,a=t.session,l=t.scripts.find((T)=>T.id===a.scriptId),[p,i]=R([]),[s,r]=R(""),[o,P]=R(!1),[b,v]=R(!1),[f,h]=R(!1),[u,A]=R(""),[B,m]=R(0),[x,d]=R(null),[g,q]=R(!1),[w,D]=R(""),[L,N]=R(null),[C,y]=R(!1),[lunaScope,lunaSetScope]=R("once"),[lunaPaused,lunaSetPaused]=R(!1),k=he(null),J=he(null),lunaGen=he(null),H=a.history,X=x===null?H:H.filter((T)=>T.round<=x),E=Ap(()=>{if(!u.trim())return[];let T=[];for(let F of H)for(let j of F.blocks)if(j.text?.includes(u))T.push({round:F.round,text:j.text});return T},[H,u]);fe(()=>{let T=k.current;if(T&&x===null){let turns=T.querySelectorAll("[data-luna-turn]"),last=turns[turns.length-1];if(last&&H.length>1)T.scrollTop+=last.getBoundingClientRect().top-T.getBoundingClientRect().top-10;else T.scrollTop=T.scrollHeight}},[H.length,x]);let Y=(T)=>{i(p.includes(T)?p.filter((F)=>F!==T):[...p,T])},z=(T,F)=>{y(!0),lunaSetPaused(!1),lunaGen.current={kind:"advance",opts:T,freeText:F,timer:setTimeout(()=>{lunaGen.current=null;let j=hP(t,T,F);let lunaDone=(j2)=>{if(window.__lunaGeminiCancelled){window.__lunaGeminiCancelled=!1;lunaGen.current={kind:"advance",opts:T,freeText:F,timer:null};y(!1);lunaSetPaused(!0);return}if(J.current={opts:T,freeText:F},e.replaceState(j2.state),i([]),r(""),d(null),y(!1),j2.notices.length)e.showPopup(j2.notices[0]);let oe=j2.state.session.history[j2.state.session.history.length-1];if(j2.state.settings.voice.enabled&&j2.state.settings.voice.autoRead&&oe){let Ee=oe.blocks.filter((gt)=>gt.t==="dlg");(async()=>{for(let gt of Ee)await Ye(gt.ko??Sa(gt.text)??gt.text,gt.who)})()}};(window.__lunaGeminiRewrite?window.__lunaGeminiRewrite(t,T,F,j):Promise.resolve(j)).then(lunaDone).catch(()=>lunaDone(j))},600)}},Z=()=>{let T=p.map((F)=>a.options.find((j)=>j.id===F)).filter(Boolean);if(!T.length&&!s.trim())return;z(T,s)},Q=(a.undoStack??[]).length||(a.snapshot?1:0),S=(T,F)=>{if(T.session.round=F.round,T.session.time=F.time,T.session.location=F.location,T.session.stats=F.stats,T.session.present=F.present,T.session.history=T.session.history.slice(0,F.historyLen),T.session.options=F.options,F.summary!==void 0)T.session.summary=F.summary;if(F.summariesLen!==void 0)T.session.summaries=(T.session.summaries??[]).slice(0,F.summariesLen);if(T.characters.forEach((j,oe)=>{j.favor=F.favors[oe]??j.favor}),F.walletBalance!==void 0){T.social.wallet.balance=F.walletBalance;let j=T.social.wallet.records.length-(F.walletRecordsLen??T.social.wallet.records.length);if(j>0)T.social.wallet.records=T.social.wallet.records.slice(j)}if(F.albumLen!==void 0&&T.album.length>F.albumLen)T.album=T.album.slice(T.album.length-F.albumLen);if(F.dmOnce!==void 0)T.session.dmOnce=JSON.parse(JSON.stringify(F.dmOnce));if(F.dmLong!==void 0)T.session.dmLong=JSON.parse(JSON.stringify(F.dmLong));if(F.calendarLen!==void 0)T.calendarEvents=T.calendarEvents.slice(0,F.calendarLen);if(F.notificationsLen!==void 0&&T.notifications.length>F.notificationsLen)T.notifications=T.notifications.slice(T.notifications.length-F.notificationsLen);if(F.igPostsLen!==void 0&&T.social.igPosts.length>F.igPostsLen)T.social.igPosts=T.social.igPosts.slice(T.social.igPosts.length-F.igPostsLen);if(F.xPostsLen!==void 0&&T.social.xPosts.length>F.xPostsLen)T.social.xPosts=T.social.xPosts.slice(T.social.xPosts.length-F.xPostsLen);for(let j of F.kakao??[]){let oe=T.social.kakaoChats.find((Ee)=>Ee.id===j.id);if(oe)oe.msgs=oe.msgs.slice(0,j.msgsLen),oe.unread=j.unread}},M=()=>{if(lunaGen.current?.timer)clearTimeout(lunaGen.current.timer);lunaGen.current=null,lunaSetPaused(!1);let T=a.undoStack??[],F=T[T.length-1]??(a.snapshot?JSON.parse(a.snapshot):null);if(!F){e.toast("没有可撤销的回合");return}e.update((j)=>{S(j,F),j.session.undoStack=(j.session.undoStack??[]).slice(0,-1);let oe=j.session.undoStack;j.session.snapshot=oe.length?JSON.stringify(oe[oe.length-1]):null}),i([]),r(""),d(null),v(!1),e.toast(`已返回第 ${F.round} 回合，可以重新选`)},U=()=>{if(C){e.toast("正在生成，先暂停再重新生成");return}let lunaOpts=J.current?.opts,lunaFree=J.current?.freeText??"";if(!lunaOpts||!lunaOpts.length){let lunaLast=H[H.length-1];lunaOpts=(lunaLast?.blocks??[]).filter((F)=>F.t==="choice").map((F)=>({kind:"free",title:F.text.replace(/^\d+\.\s*/,""),desc:"",mins:30,free:!0}))}let T=a.undoStack??[],F=T[T.length-1]??(a.snapshot?JSON.parse(a.snapshot):null);if(!F||!lunaOpts.length){e.toast("先推进一回合，才能重新生成");return}v(!1),y(!0),lunaSetPaused(!1),lunaGen.current={kind:"regen",opts:lunaOpts,freeText:lunaFree,timer:setTimeout(()=>{lunaGen.current=null;let j=JSON.parse(JSON.stringify(t));S(j,F),j.session.undoStack=(j.session.undoStack??[]).slice(0,-1);let oe=hP(j,lunaOpts,lunaFree);let lunaDone2=(oe2)=>{if(window.__lunaGeminiCancelled){window.__lunaGeminiCancelled=!1;lunaGen.current={kind:"regen",opts:lunaOpts,freeText:lunaFree,timer:null};y(!1);lunaSetPaused(!0);return}J.current={opts:lunaOpts,freeText:lunaFree},e.replaceState(oe2.state),y(!1),e.toast("这一回合已重新生成")};(window.__lunaGeminiRewrite?window.__lunaGeminiRewrite(j,lunaOpts,lunaFree,oe):Promise.resolve(oe)).then(lunaDone2).catch(()=>lunaDone2(oe))},600)}},lunaPause=()=>{let lunaG=lunaGen.current;if(!lunaG||!lunaG.timer)return;clearTimeout(lunaG.timer),lunaGen.current={...lunaG,timer:null},y(!1),lunaSetPaused(!0),e.toast("已暂停生成，点继续生成接着来")},lunaResume=()=>{let lunaG=lunaGen.current;if(!lunaG)return;lunaSetPaused(!1);if(lunaG.kind==="regen"){lunaGen.current=null,U()}else z(lunaG.opts,lunaG.freeText)},de=(T)=>{let F=[];for(let oe of H){F.push(`【第 ${oe.round} 回合 · ${O0(oe.time)} ${ba(oe.time)} · ${oe.location}】`);for(let Ee of oe.blocks)if(Ee.t==="dlg")F.push(`${e.charById(Ee.who)?.name??""}：「${Ee.text}」`);else F.push(Ee.text);F.push("")}let j=F.join(`
 `);if(T==="html")e.download(`${l?.name??"主线"}.html`,`<!doctype html><meta charset="utf-8"><title>${l?.name}</title><body style="max-width:640px;margin:40px auto;font-family:sans-serif;line-height:1.9;padding:0 20px"><h1>${l?.name}</h1><pre style="white-space:pre-wrap;font-family:inherit">${j.replace(/</g,"&lt;")}</pre>`,"text/html");else e.download(`${l?.name??"主线"}.${T}`,T==="md"?`# ${l?.name}
 
 ${j}`:j,"text/plain");v(!1)},pe=()=>{let T=H[H.length-1];if(!T)return;let F=document.createElement("canvas");F.width=900,F.height=1400;let j=F.getContext("2d");if(!j)return;let oe=j.createLinearGradient(0,0,0,1400);oe.addColorStop(0,"#2b1a4a"),oe.addColorStop(0.55,"#6d28d9"),oe.addColorStop(1,"#db2777"),j.fillStyle=oe,j.fillRect(0,0,900,1400),j.fillStyle="rgba(20,16,32,.72)",j.beginPath(),j.roundRect(50,60,800,1280,36),j.fill(),j.fillStyle="#fff",j.font="bold 40px sans-serif",j.fillText(`${l?.name??"主线"} · 第 ${T.round} 回合`,90,140),j.font="26px sans-serif",j.fillStyle="rgba(255,255,255,.75)",j.fillText(`${O0(T.time)} ${ba(T.time)} · ${T.location}`,90,188),j.fillStyle="#fff",j.font="30px sans-serif";let Ee=260,gt=(ca)=>{let Ka="";for(let Pp of ca){if(j.measureText(Ka+Pp).width>720)j.fillText(Ka,90,Ee),Ee+=46,Ka=Pp;else Ka+=Pp;if(Ee>1280)return}if(Ka)j.fillText(Ka,90,Ee),Ee+=46;Ee+=18};for(let ca of T.blocks){if(ca.t==="dlg")gt(`${e.charById(ca.who)?.name??""}：「${ca.text}」`);else gt(ca.text);if(Ee>1280)break}let kt=document.createElement("a");kt.href=F.toDataURL("image/png"),kt.download=`第${T.round}回合.png`,kt.click(),v(!1),e.toast("这一回合已存成图片")},ge=!!e.dark,ie=t.settings,et=ie.bgUseWallpaper?t.wallpaper.kind==="img"?t.wallpaper.img:null:ie.bgImg;return c("div",{className:"relative flex flex-col h-full text-white overflow-hidden",children:[n("div",{className:"absolute inset-0",style:{background:e.wallpaperCss}}),et&&e.imgUrl(et)&&n("img",{src:e.imgUrl(et),alt:"",className:"absolute inset-0 w-full h-full object-cover"}),n("div",{className:"absolute inset-0",style:{backdropFilter:`blur(${ie.bgBlur}px) brightness(${1-ie.bgDark/100})`}}),!ge&&n("div",{className:"absolute inset-0",style:{background:"rgba(255,250,255,.74)"},"aria-hidden":!0}),c("div",{className:"relative flex items-center gap-0.5 px-2 py-1.5 bg-[#0a0f22]/55 backdrop-blur-md",children:[n(Qe,{}),c("button",{type:"button","aria-label":`通知${e.unread.notify?`，${e.unread.notify} 条未读`:""}`,className:"relative w-11 h-11 shrink-0 flex items-center justify-center rounded-full text-white",onClick:()=>e.go("notify"),children:[c("svg",{viewBox:"0 0 24 24",className:"w-[21px] h-[21px]",fill:"none",stroke:"currentColor",strokeWidth:"1.9",strokeLinecap:"round","aria-hidden":!0,children:[n("rect",{x:"7",y:"2.5",width:"10",height:"19",rx:"2.5"}),n("path",{d:"M10.5 5h3"})]}),e.unread.notify>0&&n("span",{className:"absolute top-2 right-2 w-2 h-2 rounded-full bg-[#2f9bff]","aria-hidden":!0})]}),n("b",{className:"flex-1 min-w-0 text-center truncate text-[17px] font-bold drop-shadow",children:l?.name}),n("button",{type:"button","aria-label":"搜索剧情","aria-expanded":f,className:"w-11 h-11 shrink-0 flex items-center justify-center rounded-full text-white",onClick:()=>h(!f),children:c("svg",{viewBox:"0 0 24 24",className:"w-[21px] h-[21px]",fill:"none",stroke:"currentColor",strokeWidth:"1.9",strokeLinecap:"round","aria-hidden":!0,children:[n("circle",{cx:"11",cy:"11",r:"7"}),n("path",{d:"m20 20-3.8-3.8"})]})}),n("button",{type:"button","aria-label":"主线菜单",className:"w-11 h-11 shrink-0 flex items-center justify-center rounded-full text-white",onClick:()=>v(!0),children:n("svg",{viewBox:"0 0 24 24",className:"w-[22px] h-[22px]",fill:"none",stroke:"currentColor",strokeWidth:"1.9",strokeLinecap:"round","aria-hidden":!0,children:n("path",{d:"M4 7h16M4 12h16M4 17h16"})})})]}),c("div",{className:"relative flex items-start gap-2 px-4 pt-1.5 pb-2 text-[12px] text-white/90 bg-[#0a0f22]/35",children:[c("span",{className:"shrink-0 flex items-center gap-1.5",children:[c("svg",{viewBox:"0 0 24 24",className:"w-4 h-4 text-pink-400 shrink-0",fill:"none",stroke:"currentColor",strokeWidth:"2",strokeLinecap:"round","aria-hidden":!0,children:[n("circle",{cx:"12",cy:"12",r:"9"}),n("path",{d:"M12 7v5l3.5 2"})]}),(()=>{let T=new Date(a.time*60000);return`${T.getUTCMonth()+1}月${T.getUTCDate()}日 ${["周日","周一","周二","周三","周四","周五","周六"][T.getUTCDay()]} ${ba(a.time)}`})()]}),c("span",{className:"flex items-start gap-1 min-w-0 flex-1 leading-snug",children:[c("svg",{viewBox:"0 0 24 24",className:"w-4 h-4 text-[#2f9bff] shrink-0 mt-[1px]",fill:"none",stroke:"currentColor",strokeWidth:"2",strokeLinecap:"round",strokeLinejoin:"round","aria-hidden":!0,children:[n("path",{d:"M12 21s-7-5.6-7-11a7 7 0 0 1 14 0c0 5.4-7 11-7 11Z"}),n("circle",{cx:"12",cy:"10",r:"2.6"})]}),n("span",{className:"break-words",children:a.location})]}),n("label",{className:"sr-only",htmlFor:"round-jump",children:"跳转回合"}),n("select",{id:"round-jump","aria-label":"跳转到回合",value:x??a.round,className:"shrink-0 w-[94px] rounded-full bg-white/15 backdrop-blur px-2 py-1 text-white outline-none font-medium",onChange:(T)=>{let F=Number(T.target.value);d(F===a.round?null:F)},children:H.map((T)=>c("option",{value:T.round,style:{color:"#000"},children:["# 第 ",T.round," 回合"]},T.round))})]}),c("div",{className:"relative flex flex-nowrap gap-1.5 px-4 pb-2 overflow-x-auto scrollbar-none",children:[Object.entries(a.stats).map(([T,F])=>c("span",{className:"shrink-0 rounded-full bg-white/18 backdrop-blur px-2 py-0.5 text-[11px]",style:{background:ge?"rgba(255,255,255,.16)":"rgba(0,0,0,.06)"},children:[T," ",n("b",{children:F})]},T)),a.present.map((T)=>{let F=e.charById(T);return F?c("span",{className:"shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] flex items-center gap-1",style:{background:ge?"rgba(255,255,255,.16)":"rgba(0,0,0,.06)"},children:[n(G,{who:F,size:16})," ",F.name," · ",F.relation]},T):null})]}),f&&c("div",{className:"relative mx-3 mb-2 rounded-2xl p-3",style:{background:"rgba(255,255,255,.94)",color:"#17171c"},children:[c("div",{className:"flex items-center gap-2",children:[n("input",{"aria-label":"搜索剧情关键词",value:u,onChange:(T)=>{A(T.target.value),m(0)},placeholder:"输入关键词搜索剧情",className:"flex-1 rounded-full bg-neutral-100 px-4 py-2 outline-none min-w-0"}),n("span",{className:"text-sm text-neutral-500 shrink-0",children:E.length?`${B+1}/${E.length}`:"0 处"}),n("button",{type:"button","aria-label":"上一处",className:"w-8 h-8",disabled:!E.length,onClick:()=>{let T=(B-1+E.length)%E.length;m(T),d(E[T]?.round??null)},children:"↑"}),n("button",{type:"button","aria-label":"下一处",className:"w-8 h-8",disabled:!E.length,onClick:()=>{let T=(B+1)%E.length;m(T),d(E[T]?.round??null)},children:"↓"})]}),E[B]&&c("p",{className:"text-sm text-neutral-600 mt-2 line-clamp-2",children:["第 ",E[B].round," 回合：",E[B].text]})]}),x!==null&&c("div",{className:"relative mx-3 mb-2 rounded-full bg-amber-400/90 text-black text-sm px-4 py-2 flex items-center gap-2",children:[c("span",{className:"flex-1",children:["正在查看第 ",x," 回合（后面的剧情不会被删）"]}),n("button",{type:"button",className:"font-bold",onClick:()=>d(null),children:"回到最新"})]}),n("div",{ref:k,className:"relative flex-1 min-h-0 overflow-y-auto px-3 pb-3",children:c("div",{className:"relative rounded-[26px] py-5 pr-5 pl-6 shadow-xl overflow-hidden",style:{background:ge?`rgba(8,13,32,${Math.max(0.82,ie.panelOpacity/100)})`:"rgba(255,255,255,.92)",backdropFilter:`blur(${ie.panelBlur}px)`,borderRadius:ie.panelRadius,fontSize:ie.fontSize,lineHeight:Math.max(1.85,ie.lineHeight)},children:[n("span",{className:"absolute left-0 top-5 bottom-5 w-[3px] rounded-full bg-pink-500","aria-hidden":!0}),X.map((T,ti)=>c("div",{"data-luna-turn":T.round,style:ti?{marginTop:"2.8rem"}:void 0,children:[c("div",{className:"flex items-center gap-3 my-4 text-xs text-white/55",children:[n("span",{className:"flex-1 h-px bg-white/20"}),c("span",{children:["第 ",T.round," 回合 · ",Be(T.time)," · ",T.location]}),n("span",{className:"flex-1 h-px bg-white/20"})]}),T.blocks.map((F,j)=>{if(F.t==="narr")return n("p",{style:{marginBottom:ie.paraGap},children:F.text},j);if(F.t==="choice")return c("p",{className:"text-pink-300 font-medium",style:{marginBottom:ie.paraGap},children:["▸ 你选择了：",F.text]},j);if(F.t==="sys")return n("p",{className:"text-center text-[13px] text-white/60 rounded-full bg-white/10 px-3 py-1.5",style:{marginBottom:ie.paraGap},children:F.text},j);let oe=e.charById(F.who);return c("div",{className:"flex gap-2.5",style:{marginBottom:ie.paraGap},children:[n(G,{who:oe,size:38}),c("div",{className:"flex-1 min-w-0 relative rounded-2xl rounded-tl-md px-3.5 py-2.5 border-l-[3px] border-pink-400",style:{background:ge?`rgba(255,255,255,${ie.bubbleOpacity/100*0.16})`:"rgba(244,114,182,.12)",paddingBottom:"1.9rem"},children:[c("div",{className:"flex items-center gap-2",children:[n("b",{className:"text-pink-200 text-[15px]",children:oe?.name}),n("button",{type:"button","aria-label":`朗读${oe?.name}的韩语台词`,className:"text-sm opacity-70",onClick:()=>G1(F.ko??Sa(F.text)??F.text,1,1,oe?.id),children:"\uD83D\uDD0A"})]}),F.ko??Sa(F.text)?c(Ve,{children:[c("p",{className:"italic mt-0.5",children:["「",F.ko??Sa(F.text),"」"]}),c("p",{className:"text-sm opacity-60 mt-1",children:["译：",F.text]})]}):c("p",{className:"italic mt-0.5",children:["「",F.text,"」"]}),F.osOpen&&c("div",{className:"mt-2.5 pt-2.5 border-t border-dashed",style:{borderColor:ge?"rgba(249,168,212,.45)":"rgba(219,39,119,.35)"},children:n("p",{className:"italic",style:{color:ge?"#f9a8d4":"#db2777",fontSize:"0.92em",lineHeight:1.75},children:["(OS：",LunaOS(F,oe,T.round),")"]})}),n("button",{type:"button","aria-label":F.osOpen?"收起内心OS":"点开看内心OS","aria-expanded":!!F.osOpen,className:"absolute right-2 bottom-0 text-lg leading-none px-1.5 py-1",style:{color:F.osOpen?"#f472b6":ge?"rgba(249,168,212,.8)":"rgba(219,39,119,.55)"},onClick:()=>e.update((Ee)=>{let kt=Ee.session.history.find((ca)=>ca.round===T.round)?.blocks[j];if(kt)kt.osOpen=!kt.osOpen}),children:F.osOpen?"♥":"♡"})]})]},j)})]},T.round)),C&&c("div",{className:"flex items-center justify-center gap-3 py-3",children:[n("span",{className:"text-white/70",children:"故事正在发生… 🌙"}),n("button",{type:"button","aria-label":"暂停生成（正文区）",onClick:lunaPause,className:"px-4 h-10 rounded-full bg-pink-500 text-white font-bold text-sm shadow-lg animate-pulse",children:"⏸ 暂停生成"})]})]})}),n("div",{className:"relative px-3 pb-2",style:{paddingBottom:"max(0.75rem, calc(env(safe-area-inset-bottom, 0px) + 30px))"},children:c("div",{className:"rounded-[26px] bg-[#0a0f22]/72 backdrop-blur-xl border border-white/10 p-3.5 shadow-xl",style:{background:ge?"rgba(10,15,34,.78)":"rgba(255,255,255,.88)"},children:[c("div",{className:"flex flex-col gap-2",children:[c("div",{className:"flex gap-2",children:[c("button",{type:"button","aria-label":"撤回上一轮",disabled:!Q||C,onClick:M,className:"flex-1 h-11 rounded-full font-bold text-sm disabled:opacity-35",style:{background:"rgba(244,114,182,.2)",color:ge?"#f9a8d4":"#db2777",outline:"1.5px solid rgba(244,114,182,.65)"},children:["↩ 撤回上一轮",Q>1?`（${Q}）`:""]}),c("button",{type:"button","aria-label":"重新生成这一轮",disabled:C,onClick:U,className:"flex-1 h-11 rounded-full font-bold text-sm disabled:opacity-35",style:{background:"rgba(244,114,182,.2)",color:ge?"#f9a8d4":"#db2777",outline:"1.5px solid rgba(244,114,182,.65)"},children:"🔄 重新生成"}),lunaPaused?c("button",{type:"button","aria-label":"继续生成",onClick:lunaResume,className:"flex-1 h-11 rounded-full font-bold text-sm bg-pink-500 text-white shadow-lg",children:"▶ 继续生成"}):c("button",{type:"button","aria-label":"暂停生成",disabled:!C,onClick:lunaPause,className:`flex-1 h-11 rounded-full font-bold text-sm disabled:opacity-35 ${C?"bg-pink-500 text-white shadow-lg animate-pulse":""}`,style:C?void 0:{background:"rgba(244,114,182,.2)",color:ge?"#f9a8d4":"#db2777",outline:"1.5px solid rgba(244,114,182,.65)"},children:"⏸ 暂停生成"})]}),c("button",{type:"button","aria-expanded":!o,className:"w-full flex items-center gap-2 text-left min-w-0 px-1",onClick:()=>P(!o),children:[n("b",{className:"flex-1 text-[15px] truncate",children:"选择你的行动（可多选）"}),n("svg",{viewBox:"0 0 24 24",className:`w-5 h-5 shrink-0 transition-transform ${o?"-rotate-90":""}`,fill:"none",stroke:"currentColor",strokeWidth:"2.2",strokeLinecap:"round",strokeLinejoin:"round","aria-hidden":!0,children:n("path",{d:"m6 9.5 6 6 6-6"})})]})]}),!o&&n("div",{className:"mt-2.5 space-y-1.5 max-h-[38dvh] overflow-y-auto pr-0.5",children:a.options.slice(0,4).map((T)=>{let F=p.indexOf(T.id),j=F>=0;return c("button",{type:"button","aria-label":`选项 ${T.key}：${T.title}`,"aria-pressed":j,onClick:()=>Y(T.id),className:"w-full flex items-center gap-3 rounded-2xl px-3.5 py-2.5 text-left transition-colors",style:{background:ge?j?"rgba(64,72,110,.95)":"rgba(38,46,74,.88)":j?"rgba(244,114,182,.18)":"rgba(0,0,0,.05)",outline:j?"1.5px solid rgba(244,114,182,.85)":ge?"1px solid rgba(255,255,255,.06)":"1px solid rgba(0,0,0,.06)"},children:[n("span",{className:"w-8 h-8 rounded-full flex items-center justify-center font-bold shrink-0 text-pink-400",style:{background:"rgba(120,116,150,.38)"},children:T.key}),c("span",{className:"flex-1 min-w-0",children:[n("b",{className:"block text-white text-[15px] leading-snug",children:T.title}),n("span",{className:"block text-[12.5px] text-white/50 leading-snug mt-0.5",children:T.desc})]}),n("span",{className:`w-6 h-6 rounded-full border-2 flex items-center justify-center shrink-0 text-[12px] font-bold ${j?"border-pink-400 bg-pink-500 text-white":"border-white/35 text-transparent"}`,children:j?F+1:""})]},T.id)})}),c("div",{className:"flex items-center gap-2 mt-3",children:[n("button",{type:"button","aria-label":"@DM 导演指令",className:"px-3.5 h-11 rounded-full font-bold shrink-0 text-pink-400 border border-pink-400/50",style:{background:"rgba(244,114,182,.12)"},onClick:()=>q(!0),children:"@DM"}),n("input",{"aria-label":"或者自己写想做的事",value:s,onChange:(T)=>r(T.target.value),placeholder:"或者自己写想做的事…",className:"flex-1 min-w-0 h-11 rounded-full px-4 outline-none placeholder:text-white/40 text-white",style:{background:ge?"rgba(52,56,72,.92)":"rgba(0,0,0,.06)"},onKeyDown:(T)=>{if(T.key==="Enter")Z()}}),n("button",{type:"button","aria-label":"按所选推进",disabled:!p.length&&!s.trim()||C,onClick:Z,className:"w-11 h-11 shrink-0 rounded-full bg-pink-500 text-white flex items-center justify-center shadow-lg disabled:opacity-40",children:C?n("span",{className:"text-sm","aria-hidden":!0,children:"…"}):c("svg",{viewBox:"0 0 24 24",className:"w-5 h-5",fill:"none",stroke:"currentColor",strokeWidth:"2.4",strokeLinecap:"round",strokeLinejoin:"round","aria-hidden":!0,children:[n("path",{d:"M12 19V5"}),n("path",{d:"m5.5 11.5 6.5-6.5 6.5 6.5"})]})})]})]})}),b&&n(se,{title:"主线菜单",dark:!0,onClose:()=>v(!1),children:n("div",{className:"rounded-2xl overflow-hidden divide-y divide-white/5 bg-white/5",children:[["\uD83D\uDCDD 查看总结",()=>{v(!1),N("summary")}],["❤️ 查看收藏",()=>{v(!1),N("favs")}],["\uD83D\uDDC2️ 剧情档案",()=>{v(!1),N("archive")}],["⚙️ 主线剧情设置",()=>{v(!1),e.go("settings",{page:"story"})}],["\uD83D\uDCDA 世界书",()=>{v(!1),e.go("settings",{page:"lore"})}],[ie.ambient?"\uD83D\uDD0A 关闭环境音":"\uD83D\uDD07 打开环境音",()=>{let T=!ie.ambient;e.update((F)=>{F.settings.ambient=T}),v(!1),e.toast(T?"环境音已开（在设置里换种类）":"环境音已关")}],["↩️ 撤销上一回合",M],["\uD83D\uDD04 重新生成这一回合",U],["\uD83D\uDDBC️ 把这一回合存成图片",pe],["\uD83D\uDCBE 快速存档",()=>{e.update((T)=>{let F=T.saves[T.activeScriptId]??[null,null,null];F[0]={session:JSON.parse(JSON.stringify(T.session)),savedAt:new Date().toLocaleString("zh-CN")},T.saves[T.activeScriptId]=F}),v(!1),e.toast("已快速存档到存档位 1")}],["\uD83D\uDDC4️ 存档管理",()=>{v(!1),N("saves")}],["⬇️ 导出 HTML",()=>de("html")],["⬇️ 导出 Markdown",()=>de("md")],["⬇️ 导出 TXT",()=>de("txt")]].map(([T,F])=>n("button",{type:"button",className:"w-full text-left px-4 py-3.5 active:bg-white/10",onClick:F,children:T},T))})}),L==="summary"&&n(se,{title:"剧情总结",dark:!0,onClose:()=>N(null),children:a.summaries?.length?[...a.summaries].reverse().map((T)=>c("div",{className:"rounded-2xl bg-white/5 p-4 mb-3",children:[c("b",{className:"block mb-1",children:["截至第 ",T.round," 回合"]}),n("p",{className:"text-white/80 leading-relaxed",children:T.text})]},T.round)):c("p",{className:"text-white/60 leading-relaxed",children:["还没有总结。每 ",ie.summaryEvery," 回合会自动生成一次，也可以在设置里改间隔。"]})}),L==="favs"&&c(se,{title:"收藏的台词",dark:!0,onClose:()=>N(null),children:[H.flatMap((T)=>T.blocks.filter((F)=>F.fav).map((F,j)=>c("div",{className:"rounded-2xl bg-white/5 p-4 mb-2.5",children:[n("b",{className:"text-pink-300",children:e.charById(F.who)?.name}),c("p",{className:"italic mt-1",children:["「",F.text,"」"]}),c("span",{className:"text-xs text-white/45",children:["第 ",T.round," 回合"]})]},`${T.round}-${j}`))),!H.some((T)=>T.blocks.some((F)=>F.fav))&&n("p",{className:"text-white/60",children:"还没有收藏。点对话旁边的爱心，就能把喜欢的台词收进来。"})]}),L==="archive"&&n(se,{title:"剧情档案",dark:!0,onClose:()=>N(null),children:c("div",{className:"space-y-2.5 text-[15px]",children:[c("p",{children:[n("span",{className:"text-white/50",children:"剧本："}),l?.name]}),c("p",{children:[n("span",{className:"text-white/50",children:"进度："}),"第 ",a.round," 回合 · ",O0(a.time)," ",ba(a.time)]}),c("p",{children:[n("span",{className:"text-white/50",children:"地点："}),a.location]}),c("p",{children:[n("span",{className:"text-white/50",children:"数值："}),Object.entries(a.stats).map(([T,F])=>`${T} ${F}`).join(" · ")]}),c("p",{children:[n("span",{className:"text-white/50",children:"世界观："}),l?.world]}),a.summary?c("p",{children:[n("span",{className:"text-white/50",children:"最近总结："}),a.summary]}):null]})}),L==="saves"&&l&&n(yP,{script:l,onClose:()=>N(null)}),g&&c(se,{title:"@DM 导演指令",dark:!0,onClose:()=>q(!1),children:[n("p",{className:"text-sm text-white/60 mb-3 leading-relaxed",children:"选好生效范围再执行：本轮有效只管下一回合，落实后自动失效；长期有效存进下面的列表，每回合都生效，删掉才停。例如：跳到明天早上 / 换到海边 / 让韩智媛出场 / 心动 +5 / 下雨 / 他更主动一点"}),n("div",{className:"flex flex-wrap gap-2 mb-3",children:["跳到明天早上","换到海边","让韩智媛出场","心动 +5","下雨","触发事件"].map((T)=>n("button",{type:"button","aria-label":`DM 指令 ${T}`,className:"px-3 py-1.5 rounded-full bg-white/10 text-sm",onClick:()=>D(T),children:T},T))}),n("input",{"aria-label":"导演指令",value:w,onChange:(T)=>D(T.target.value),placeholder:"输入导演指令",className:"w-full rounded-xl bg-white/10 px-4 py-3.5 outline-none mb-3 placeholder:text-white/35",onKeyDown:(T)=>{if(T.key==="Enter"&&w.trim())T.target.blur()}}),c("div",{className:"flex gap-2 mb-3",children:[["once","本轮有效"],["long","长期有效"]].map(([T,F])=>n("button",{type:"button","aria-label":`指令范围 ${F}`,"aria-pressed":lunaScope===T,className:`flex-1 h-11 rounded-full font-bold text-sm ${lunaScope===T?"bg-pink-500 text-white shadow-lg":"bg-white/10 text-white/70"}`,onClick:()=>lunaSetScope(T),children:F},T))}),n("button",{type:"button",className:"w-full py-3.5 rounded-xl bg-pink-500 font-bold",onClick:()=>{if(!w.trim()){e.toast("先写一句导演指令");return}let lunaText=w.trim(),T=Xm(t,w),lunaId=Date.now().toString(36)+Math.random().toString(36).slice(2,7);if(lunaScope==="long"){let lunaList=T.state.session.dmLong??[];if(!lunaList.some((F)=>F.text===lunaText))lunaList.push({id:lunaId,text:lunaText,round:T.state.session.round});T.state.session.dmLong=lunaList}else T.state.session.dmOnce=[...(T.state.session.dmOnce??[]),{id:lunaId,text:lunaText}];e.replaceState(T.state),D(""),lunaScope==="long"?e.toast(`长期指令已存下：${lunaText}`):(q(!1),e.toast(`本轮指令已记下，下一回合落实后失效。${T.reply}`))},children:lunaScope==="long"?"存为长期指令并执行":"本轮执行指令"}),(a.dmOnce??[]).length>0&&c("div",{className:"mt-4",children:[n("b",{className:"block text-sm text-pink-300 mb-2",children:"待落实的本轮指令"}),(a.dmOnce??[]).map((T)=>c("div",{className:"flex items-center gap-2 rounded-xl bg-white/5 px-3.5 py-2.5 mb-2",children:[n("span",{className:"flex-1 min-w-0 break-words text-sm",children:T.text}),n("button",{type:"button","aria-label":`删除本轮指令 ${T.text}`,className:"shrink-0 px-3 py-1.5 rounded-full bg-white/10 text-sm text-pink-300",onClick:()=>{e.update((F)=>{F.session.dmOnce=(F.session.dmOnce??[]).filter((L)=>L.id!==T.id)}),e.toast("本轮指令已删除")},children:"删除"})]},T.id))]}),c("div",{className:"mt-4",children:[n("b",{className:"block text-sm text-pink-300 mb-2",children:`长期指令列表（${(a.dmLong??[]).length}）`}),(a.dmLong??[]).length===0?n("p",{className:"text-sm text-white/45",children:"还没有长期指令。选「长期有效」执行，就会存到这里。"}):(a.dmLong??[]).map((T)=>c("div",{className:"flex items-center gap-2 rounded-xl bg-white/5 px-3.5 py-2.5 mb-2",children:[n("span",{className:"flex-1 min-w-0 break-words text-sm",children:T.text}),n("button",{type:"button","aria-label":`删除长期指令 ${T.text}`,className:"shrink-0 px-3 py-1.5 rounded-full bg-white/10 text-sm text-pink-300",onClick:()=>{e.update((F)=>{F.session.dmLong=(F.session.dmLong??[]).filter((L)=>L.id!==T.id)}),e.toast("长期指令已删除")},children:"删除"})]},T.id))]})]})]})}nt();var J8=document.querySelector("[data-generated-space-root]");if(!J8)throw Error("missing generated space root element");class q8 extends sc{state={failed:!1};static getDerivedStateFromError(){return{failed:!0}}componentDidCatch(){}render(){if(!this.state.failed)return this.props.children;return c("div",{style:{minHeight:"100dvh",display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:14,padding:24,textAlign:"center",fontFamily:"system-ui, sans-serif"},children:[n("div",{style:{fontSize:40},"aria-hidden":!0,children:"\uD83C\uDF19"}),n("p",{style:{margin:0,fontSize:17,fontWeight:600},children:"小手机刚才卡了一下"}),n("p",{style:{margin:0,fontSize:14,opacity:0.65,lineHeight:1.6},children:"存档都还在，重新打开就能继续。"}),n("button",{type:"button",onClick:()=>window.location.reload(),style:{border:0,borderRadius:999,padding:"12px 28px",fontSize:16,fontWeight:600,background:"#ff4d6d",color:"#fff"},children:"重新打开"})]})}}sP(J8).render(n(cc,{children:n(oc,{client:mt,children:n("div",{className:"hatch-space-root","data-hatch-space-root":!0,children:n(q8,{children:n(y8,{})})})})}));
